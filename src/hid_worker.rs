@@ -257,6 +257,8 @@ fn run_hid_worker_loop(hidapi: HidApi, data: WorkerData) {
     // Buffers for HID reports
     let mut read_buffer = [0u8; MAX_REPORT_SIZE];
     let mut write_buffer = [0u8; MAX_REPORT_SIZE]; // Buffer for calculated output
+    // Last state sent to each receiver; only send when it changes (avoids LED flicker)
+    let mut last_sent: Vec<Option<u16>> = vec![None; receiver_devices.len()];
 
     let &(ref run_lock, ref _run_cvar) = &*data.run_state;
 
@@ -363,6 +365,16 @@ fn run_hid_worker_loop(hidapi: HidApi, data: WorkerData) {
                 let receiver_info = &data.receivers_info[i];
                 let receiver_format = receiver_info.format;
 
+                // Skip if this receiver already has this state (prevents periodic LED flashing)
+                let mut masked_state = final_state;
+                for bit_pos in 0..8u8 {
+                    if !receiver_info.config.state_enabled[bit_pos as usize] {
+                        masked_state &= !(1 << bit_pos);
+                    }
+                }
+                if last_sent[i] == Some(masked_state) { continue; }
+                last_sent[i] = None;
+
                 // --- 4a. Send Zero State Report First ---
                 let zero_buffer_slice = receiver_format.pack_state(&mut write_buffer, 0);
                 if zero_buffer_slice.is_empty() { /* handle error */ continue; }
@@ -423,6 +435,7 @@ fn run_hid_worker_loop(hidapi: HidApi, data: WorkerData) {
                         match device.send_feature_report(actual_buffer_slice) {
                             Ok(_) => {
                                 log::debug!("Worker: Final state send to receiver[{}] successful.", i);
+                                last_sent[i] = Some(masked_state);
                                 // Update shared state for UI with the state we just sent
                                 if let Some(shared_state) = data.receiver_states_shared.get(i) {
                                     if let Ok(mut guard) = shared_state.lock() {
